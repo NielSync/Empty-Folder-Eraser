@@ -5,3 +5,7 @@
 build/
 /captures/
 .cxx/
+
+# Machine/agent-local context — never commit
+AGENTS.md
+HANDOFF.md
