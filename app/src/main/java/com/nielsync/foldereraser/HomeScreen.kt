@@ -1,4 +1,4 @@
-package com.danimorph.emptyfoldereraser
+package com.nielsync.foldereraser
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable

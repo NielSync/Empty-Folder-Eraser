@@ -1,4 +1,4 @@
-package com.danimorph.emptyfoldereraser
+package com.nielsync.foldereraser
 
 import android.content.Intent
 import android.net.Uri

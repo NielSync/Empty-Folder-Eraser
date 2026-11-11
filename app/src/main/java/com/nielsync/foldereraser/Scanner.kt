@@ -1,4 +1,4 @@
-package com.danimorph.emptyfoldereraser
+package com.nielsync.foldereraser
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope

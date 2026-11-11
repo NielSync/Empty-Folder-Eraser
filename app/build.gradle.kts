@@ -5,11 +5,11 @@ plugins {
 }
 
 android {
-    namespace = "com.danimorph.emptyfoldereraser"
+    namespace = "com.nielsync.foldereraser"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.danimorph.emptyfoldereraser"
+        applicationId = "com.nielsync.foldereraser"
         minSdk = 26
         targetSdk = 36
         // Bumping `appVersion` is all that's ever needed: the versionCode is

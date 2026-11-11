@@ -1,4 +1,4 @@
-package com.danimorph.emptyfoldereraser
+package com.nielsync.foldereraser
 
 import android.content.Context
 import androidx.compose.runtime.getValue
