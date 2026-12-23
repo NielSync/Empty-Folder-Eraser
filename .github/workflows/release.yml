@@ -75,8 +75,16 @@ jobs:
               --out "$APK_OUT" "$ALIGNED"
             echo "Signed with the release keystore."
           else
-            # The debug keystore is created by Gradle for the debug signing
-            # config already used by assembleRelease in app/build.gradle.kts.
+            # assembleRelease used the debug signingConfig in
+            # app/build.gradle.kts, but that keystore is only generated on
+            # demand -- create it if missing so the fallback always works.
+            if [ ! -f "$HOME/.android/debug.keystore" ]; then
+              mkdir -p "$HOME/.android"
+              keytool -genkeypair -v -keystore "$HOME/.android/debug.keystore" \
+                -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+                -storepass android -keypass android \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
             "$APKSIGNER" sign \
               --ks "$HOME/.android/debug.keystore" \
               --ks-key-alias androiddebugkey \
