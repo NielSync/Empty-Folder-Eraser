@@ -99,6 +99,47 @@ jobs:
           echo "APK_NAME=$APK_OUT" >> "$GITHUB_ENV"
           echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
 
+          # Smaller variant: same signed APK minus every lib/<abi>/ except
+          # arm64-v8a, re-aligned and re-signed (debug key when no release
+          # secrets are configured) so the signature stays valid.
+          SMALL_OUT="Empty-Folder-Eraser-${VERSION}-arm64-v8a.apk"
+          SMALL_DIR="$RUNNER_TEMP/small-apk"
+          rm -rf "$SMALL_DIR"; mkdir -p "$SMALL_DIR"
+          python3 - "$APK_OUT" "$SMALL_DIR" <<'PY'
+          import sys, zipfile, shutil, os
+          src, dst_dir = sys.argv[1], sys.argv[2]
+          out = os.path.join(dst_dir, os.path.basename(src))
+          with zipfile.ZipFile(src) as zin, zipfile.ZipFile(out, "w") as zout:
+              for item in zin.infolist():
+                  if item.filename.startswith("lib/") and not item.filename.startswith("lib/arm64-v8a/"):
+                      continue
+                  zout.writestr(item, zin.read(item.filename))
+          PY
+          SMALL_UNSIGNED="$(find "$SMALL_DIR" -name '*.apk' | head -n1)"
+          SMALL_ALIGNED="$RUNNER_TEMP/aligned-small.apk"
+          SMALL_SIGNED="$PWD/$SMALL_OUT"
+          "$ZIPALIGN" -f -p 4 "$SMALL_UNSIGNED" "$SMALL_ALIGNED"
+          if [ "$HAS_RELEASE_KEY" = "true" ]; then
+            "$APKSIGNER" sign \
+              --ks "$RUNNER_TEMP/release.keystore" \
+              --ks-key-alias "$RELEASE_KEY_ALIAS" \
+              --ks-pass env:RELEASE_STORE_PASSWORD \
+              --key-pass env:RELEASE_KEY_PASSWORD \
+              --out "$SMALL_SIGNED" "$SMALL_ALIGNED"
+          else
+            "$APKSIGNER" sign \
+              --ks "$HOME/.android/debug.keystore" \
+              --ks-key-alias androiddebugkey \
+              --ks-pass pass:android \
+              --key-pass pass:android \
+              --out "$SMALL_SIGNED" "$SMALL_ALIGNED"
+          fi
+          "$APKSIGNER" verify --verbose --print-certs "$SMALL_SIGNED"
+          rm -rf "$SMALL_DIR" "$SMALL_ALIGNED"
+          echo "SMALL_APK_PATH=$SMALL_SIGNED" >> "$GITHUB_ENV"
+          echo "SMALL_APK_NAME=$SMALL_OUT" >> "$GITHUB_ENV"
+          echo "Universal: $APK_OUT ($(stat -c%s "$APK_OUT") bytes) | arm64-only: $SMALL_OUT ($(stat -c%s "$SMALL_SIGNED") bytes)"
+
       # GitHub Actions artifacts are always delivered as ZIP files, so the
       # APK is published as a direct-download asset on a rolling release
       # (tag: latest) that is updated on every push / manual run.
@@ -108,16 +149,16 @@ jobs:
         run: |
           set -euo pipefail
           TITLE="Latest build (v${APP_VERSION})"
-          NOTES="Rolling release built from ${GITHUB_SHA} on $(date -u +%Y-%m-%dT%H:%M:%SZ). Asset: ${APK_NAME}."
+          NOTES="Rolling release built from ${GITHUB_SHA} on $(date -u +%Y-%m-%dT%H:%M:%SZ). Assets: ${APK_NAME} (universal), ${SMALL_APK_NAME} (arm64-v8a only, smaller; debug-signed fallback unless release secrets are configured)."
           if gh release view latest >/dev/null 2>&1; then
             gh release edit latest --title "$TITLE" --notes "$NOTES" --prerelease
-            gh release upload latest "$APK_PATH" --clobber
+            gh release upload latest "$APK_PATH" "$SMALL_APK_PATH" --clobber
           else
             gh release create latest \
               --target "$GITHUB_SHA" \
               --title "$TITLE" \
               --notes "$NOTES" \
               --prerelease \
-              "$APK_PATH"
+              "$APK_PATH" "$SMALL_APK_PATH"
           fi
-          echo "Published ${APK_NAME} to https://github.com/${GITHUB_REPOSITORY}/releases/tag/latest"
+          echo "Published ${APK_NAME} and ${SMALL_APK_NAME} to https://github.com/${GITHUB_REPOSITORY}/releases/tag/latest"
