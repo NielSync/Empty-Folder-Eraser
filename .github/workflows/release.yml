@@ -2,10 +2,16 @@ name: Release
 
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: write
+
+# Rolling releases race if two runs upload at once; let the newest win.
+concurrency:
+  group: rolling-release
+  cancel-in-progress: false
 
 jobs:
   release:
@@ -20,25 +26,92 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Verify tag matches app version
+      - uses: android-actions/setup-android@v3
+
+      - name: Prepare release keystore from secrets (if configured)
+        env:
+          RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
         run: |
-          TAG="${GITHUB_REF_NAME#v}"
-          APP="$(grep -oP 'val appVersion = "\K[0-9.]+' app/build.gradle.kts)"
-          echo "Tag version: $TAG · app version: $APP"
-          if [ "$TAG" != "$APP" ]; then
-            echo "::error::Tag v$TAG does not match appVersion $APP in app/build.gradle.kts — update it before tagging."
-            exit 1
+          if [ -n "$RELEASE_KEYSTORE_B64" ] && [ -n "$RELEASE_KEY_ALIAS" ] \
+             && [ -n "$RELEASE_KEY_PASSWORD" ] && [ -n "$RELEASE_STORE_PASSWORD" ]; then
+            echo "$RELEASE_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "HAS_RELEASE_KEY=true" >> "$GITHUB_ENV"
+            echo "Release keystore configured â€” APK will be signed with it."
+          else
+            echo "HAS_RELEASE_KEY=false" >> "$GITHUB_ENV"
+            echo "::warning::Release signing secrets not set â€” falling back to the debug key. Set RELEASE_KEYSTORE_B64, RELEASE_KEY_ALIAS, RELEASE_KEY_PASSWORD and RELEASE_STORE_PASSWORD in Settings > Secrets and variables > Actions."
           fi
 
       - name: Build release APK
         run: ./gradlew assembleRelease
 
-      - name: Name APK after the version
+      - name: Sign, rename and verify APK
+        env:
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          mv app/build/outputs/apk/release/app-release.apk "Empty-Folder-Eraser-${VERSION}.apk"
+          set -euo pipefail
+          VERSION="$(grep -oP 'val appVersion = "\K[0-9.]+' app/build.gradle.kts)"
+          APK_IN="app/build/outputs/apk/release/app-release.apk"
+          APK_OUT="Empty-Folder-Eraser-${VERSION}.apk"
+          ALIGNED="$RUNNER_TEMP/aligned.apk"
 
-      - name: Create GitHub release
+          BUILD_TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n1)"
+          APKSIGNER="${BUILD_TOOLS}apksigner"
+          ZIPALIGN="${BUILD_TOOLS}zipalign"
+          echo "Using apksigner: $APKSIGNER"
+
+          # Align before the final signature so the signature stays valid.
+          "$ZIPALIGN" -f -p 4 "$APK_IN" "$ALIGNED"
+
+          if [ "$HAS_RELEASE_KEY" = "true" ]; then
+            "$APKSIGNER" sign \
+              --ks "$RUNNER_TEMP/release.keystore" \
+              --ks-key-alias "$RELEASE_KEY_ALIAS" \
+              --ks-pass env:RELEASE_STORE_PASSWORD \
+              --key-pass env:RELEASE_KEY_PASSWORD \
+              --out "$APK_OUT" "$ALIGNED"
+            echo "Signed with the release keystore."
+          else
+            # The debug keystore is created by Gradle for the debug signing
+            # config already used by assembleRelease in app/build.gradle.kts.
+            "$APKSIGNER" sign \
+              --ks "$HOME/.android/debug.keystore" \
+              --ks-key-alias androiddebugkey \
+              --ks-pass pass:android \
+              --key-pass pass:android \
+              --out "$APK_OUT" "$ALIGNED"
+            echo "Signed with the debug key (fallback)."
+          fi
+
+          "$APKSIGNER" verify --verbose --print-certs "$APK_OUT"
+          echo "APK_PATH=$APK_OUT" >> "$GITHUB_ENV"
+          echo "APK_NAME=$APK_OUT" >> "$GITHUB_ENV"
+          echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      # GitHub Actions artifacts are always delivered as ZIP files, so the
+      # APK is published as a direct-download asset on a rolling release
+      # (tag: latest) that is updated on every push / manual run.
+      - name: Publish to rolling release (latest)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes "Empty-Folder-Eraser-${GITHUB_REF_NAME#v}.apk"
+        run: |
+          set -euo pipefail
+          TITLE="Latest build (v${APP_VERSION})"
+          NOTES="Rolling release built from ${GITHUB_SHA} on $(date -u +%Y-%m-%dT%H:%M:%SZ). Asset: ${APK_NAME}."
+          if gh release view latest >/dev/null 2>&1; then
+            gh release edit latest --title "$TITLE" --notes "$NOTES" --prerelease
+            gh release upload latest "$APK_PATH" --clobber
+          else
+            gh release create latest \
+              --target "$GITHUB_SHA" \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --prerelease \
+              "$APK_PATH"
+          fi
+          echo "Published ${APK_NAME} to https://github.com/${GITHUB_REPOSITORY}/releases/tag/latest"
